@@ -166,7 +166,7 @@ In Bevy, `bevy_pumicite` provides pre-configured ring buffers as ECS resources:
 ```rust
 fn my_render_system(
     mut ring_buffer: ResMut<DeviceLocalRingBuffer>,
-    mut state: RenderState,
+    mut state: SubmissionState,
 ) {
     state.record(|encoder| {
         let buffer = ring_buffer.allocate_buffer(vertex_size, 4);

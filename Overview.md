@@ -15,8 +15,9 @@ rendering API harder to work with than it should be. Notably, the developers of
 [Tiny Glade](https://pouncelight.games/tinyglade/) chose to use Bevy's ECS without the built-in
 renderer, opting to write their own rendering backend instead.
 
-Pumicite is a Vulkan wrapper built for Bevy that gives you direct, low-level GPU control while
-using Bevy's ECS as the backbone for scheduling, concurrency, and resource management.
+Pumicite is a Vulkan wrapper built for Bevy that provides the essential tools to write
+an efficient and flexible Vulkan application, but leaves enough room for you to fine tune your
+application and make the best out of Vulkan.
 
 ## The Render Graph
 
@@ -43,10 +44,9 @@ We believe that Bevy's ECS scheduler has the foundation in place to build an erg
 - **Static schedule structure** -- Bevy schedules are built once and reused every frame, unlike
   traditional render graphs that are rebuilt per frame.
 
-Instead of building yet another render graph abstraction on top of the engine, Pumicite treats
-**Bevy systems as render graph nodes** and **system ordering as node dependencies**. A schedule
-build pass automatically optimizes encoding order, merges compatible nodes, and calls
-`vkQueueSubmit` on your behalf.
+Instead of building a render graph abstraction on top of Bevy, Pumicite treats **Bevy systems as
+render graph nodes** and **system ordering as node dependencies**. A schedule build pass
+automatically handles command buffer allocation, barrier insertion, and queue submission.
 
 ## Key Concepts
 
@@ -161,10 +161,14 @@ Each system records commands into a shared `CommandEncoder`. Behind the scenes, 
 **ScheduleBuildPass** transforms these system sets into Vulkan submissions:
 
 - Each **SubmissionSet** corresponds to one `vkQueueSubmit` call.
-- Each **RenderSet** corresponds to one dynamic render pass.
-- Systems within a single set are serialized (they share a command pool), but systems in different
-  submission sets can record command buffers **in parallel**.
+- Each **RenderSet** corresponds to one Vulkan dynamic rendering render pass within a submission
+  set. A configuration system begins the render pass, and other systems in the set draw into it.
+- Systems within a single submission set are serialized (they share a command pool), but systems
+  in different submission sets can record command buffers **in parallel**.
 - `vkQueueSubmit` calls are also made in parallel when they target different queues.
+- Within a submission set, the scheduler minimizes transitions between render and compute
+  workloads using a modified topological sort. This avoids expensive render/compute switching on
+  tile-based GPUs.
 
 Queues are ECS resources too. `RenderQueue`, `ComputeQueue`, and `TransferQueue` can alias the
 same underlying Vulkan queue if the physical device doesn't provide enough queues -- and if that
@@ -303,7 +307,7 @@ fn main() {
 
 fn clear(
     mut swapchain_image: Query<&mut SwapchainImage, With<bevy::window::PrimaryWindow>>,
-    mut state: RenderState,
+    mut state: SubmissionState,
     time: Res<Time>,
 ) {
     let Ok(mut swapchain_image) = swapchain_image.single_mut() else {
@@ -335,7 +339,7 @@ fn clear(
 ```
 
 Notice how the Bevy version doesn't create a device, allocate command buffers, or manage
-submissions -- `bevy_pumicite::DefaultPlugins` and the `RenderState` system parameter handle all
+submissions -- `bevy_pumicite::DefaultPlugins` and the `SubmissionState` system parameter handle all
 of that. You write systems that record commands, and the framework takes care of the rest.
 
 ---

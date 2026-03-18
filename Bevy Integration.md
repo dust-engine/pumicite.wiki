@@ -154,13 +154,107 @@ prelude_system → [your systems] → submission_system
 The ring of 3 command buffers implements triple buffering: at most 3 can be in flight
 simultaneously.
 
-## RenderState
+## Render Sets
 
-`RenderState` is a custom `SystemParam` that gives your systems access to the shared
+A *render set* maps a Bevy system set to a single Vulkan dynamic rendering render pass
+within a submission set. While a submission set manages command buffer recording and
+queue submission, a render set manages the lifecycle of a render pass within that
+command buffer.
+
+### Registering a Render Set
+
+Use `add_render_set` to register a system set as a render set with a configuration
+system. The configuration system is responsible for calling
+`CommandEncoder::begin_rendering` to start the render pass:
+
+```rust
+use bevy_pumicite::PumiciteApp;
+
+#[derive(Debug, SystemSet, Hash, PartialEq, Eq, Clone, Copy)]
+struct MainRenderPass;
+
+// Register the render set with its configuration system
+app.add_render_set(MainRenderPass, start_main_render_pass);
+
+// Place the render set inside a submission set
+app.configure_sets(PostUpdate, MainRenderPass.in_set(DefaultRenderSet));
+
+// Add drawing systems to the render set
+app.add_systems(PostUpdate, draw_scene.in_set(MainRenderPass));
+```
+
+The configuration system runs before all other systems in the render set. It sets up
+render targets and begins the render pass:
+
+```rust
+fn start_main_render_pass(
+    mut ctx: SubmissionState,
+    mut swapchain_image: Query<&mut SwapchainImage, With<bevy::window::PrimaryWindow>>,
+) {
+    let Ok(mut swapchain_image) = swapchain_image.single_mut() else { return };
+
+    ctx.record(|encoder| {
+        let Some(current) = swapchain_image.current_image() else { return };
+        let current = encoder.lock(current, vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT);
+
+        encoder.use_image_resource(
+            current, &mut swapchain_image.state,
+            Access::COLOR_ATTACHMENT_WRITE, vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+            0..1, 0..1, false,
+        );
+        encoder.emit_barriers();
+
+        encoder.begin_rendering()
+            .render_area(IVec2::ZERO, current.extent().xy())
+            .color_attachment(0, |a| {
+                a.image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
+                    .clear([0.0, 0.0, 0.0, 1.0])
+                    .store(true)
+                    .view(current.srgb_view().unwrap());
+            })
+            .begin();
+    });
+}
+```
+
+Other systems in the render set then use `SubmissionState::render` to draw into the
+active render pass:
+
+```rust
+fn draw_scene(mut state: SubmissionState, /* ... */) {
+    state.render(|mut pass| {
+        pass.bind_pipeline(pipeline);
+        // ... set viewport, bind buffers, draw ...
+    });
+}
+```
+
+### Validation
+
+Each render set must belong to exactly one submission set. At schedule build time,
+the `SubmissionSetsPass` walks the hierarchy graph to verify this constraint. If a
+render set is not inside any submission set, or is inside more than one, the build
+panics with a clear error message.
+
+### Render/Compute Transition Optimization
+
+Within a submission set, the `SubmissionSetsPass` classifies systems as either render
+(inside a render set) or non-render (compute/transfer). A modified Kahn's topological
+sort with render-first preference produces an execution order that minimizes transitions
+between render and compute work.
+
+Systems are grouped into stages of consecutive same-type work, and ordering edges are
+added between adjacent stages. This avoids expensive render/compute switching on
+tile-based GPUs and prevents the `CommandEncoder` from unexpectedly auto-ending render
+passes due to interleaved compute work.
+
+## SubmissionState
+
+`SubmissionState` is a custom `SystemParam` that gives your systems access to the shared
 `CommandEncoder`:
 
 ```rust
-fn my_render_system(mut state: RenderState) {
+fn my_render_system(mut state: SubmissionState) {
     state.record(|encoder| {
         // Record transfer, compute, or setup commands
     });
@@ -174,7 +268,7 @@ It has two methods:
 - **`render(|render_pass| { ... })`** -- Record commands inside an active render pass.
   If no render pass is active, the callback is not invoked.
 
-`RenderState` only works for systems added to a submission set. Using it in a system
+`SubmissionState` only works for systems added to a submission set. Using it in a system
 that isn't part of a submission set will panic.
 
 ## The Swapchain
@@ -220,7 +314,7 @@ Query for `SwapchainImage` on the window entity:
 ```rust
 fn clear(
     mut swapchain_image: Query<&mut SwapchainImage, With<bevy::window::PrimaryWindow>>,
-    mut state: RenderState,
+    mut state: SubmissionState,
     time: Res<Time>,
 ) {
     let Ok(mut swapchain_image) = swapchain_image.single_mut() else {
@@ -272,7 +366,7 @@ access:
 ```rust
 fn triangle(
     mut ring_buffer: ResMut<DeviceLocalRingBuffer>,
-    mut state: RenderState,
+    mut state: SubmissionState,
 ) {
     state.record(|encoder| {
         let buffer = ring_buffer.allocate_buffer(vertex_size, 4);
@@ -293,7 +387,7 @@ For uniform buffers. Uses the 256 MB BAR on discrete GPUs (device-local + host-v
 ```rust
 fn my_system(
     mut ring_buffer: ResMut<UniformRingBuffer>,
-    mut state: RenderState,
+    mut state: SubmissionState,
 ) {
     state.record(|encoder| {
         let buffer = ring_buffer.create_uniform(encoder, bytemuck::bytes_of(&my_uniforms));
@@ -366,7 +460,7 @@ fn setup(mut commands: Commands, asset_server: ResMut<AssetServer>) {
 
 fn triangle_rendering(
     mut swapchain_image: Query<&mut SwapchainImage, With<bevy::window::PrimaryWindow>>,
-    mut state: RenderState,
+    mut state: SubmissionState,
     pipeline: Res<TrianglePipeline>,
     graphics_pipelines: Res<Assets<GraphicsPipeline>>,
     mut ring_buffer: ResMut<DeviceLocalRingBuffer>,
@@ -465,10 +559,13 @@ In this chapter you learned:
 - **Plugin ordering** matters: instance plugins before `PumicitePlugin`, device plugins
   after
 - **`PumiciteApp`** configures extensions, features, and queues on the `App`
-- **Submission sets** map system sets to `vkQueueSubmit` calls; a `ScheduleBuildPass`
+- **SubmissionSet** map system sets to `vkQueueSubmit` calls; a `ScheduleBuildPass`
   automatically sandwiches your systems between prelude (allocate + begin) and submission
   (end + submit)
-- **`RenderState`** gives systems access to the shared `CommandEncoder` via `record()`
+- **RenderSet** map system sets to Vulkan dynamic rendering render passes within a
+  submission set; a configuration system begins the render pass, and other systems draw
+  into it via `SubmissionState::render()`
+- **`SubmissionState`** gives systems access to the shared `CommandEncoder` via `record()`
   and `render()`
 - **`SwapchainImage`** provides the current frame's image with built-in `ResourceState`
 - **Ring buffers** (`DeviceLocalRingBuffer`, `UniformRingBuffer`, `HostVisibleRingBuffer`)

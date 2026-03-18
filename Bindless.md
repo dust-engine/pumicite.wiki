@@ -447,7 +447,7 @@ fn setup(
 
 fn render(
     mut swapchain_image: Query<&mut SwapchainImage, With<bevy::window::PrimaryWindow>>,
-    mut state: RenderState,
+    mut state: SubmissionState,
     resources: Res<Resources>,
     pipelines: Res<Assets<ComputePipeline>>,
     mut images: ResMut<Assets<BindlessImage>>,

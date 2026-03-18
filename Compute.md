@@ -156,7 +156,7 @@ Access the compiled pipeline in your render system through `Res<Assets<ComputePi
 fn my_compute_system(
     pipeline: Res<MyPipelines>,
     compute_pipelines: Res<Assets<ComputePipeline>>,
-    mut state: RenderState,
+    mut state: SubmissionState,
 ) {
     let Some(pipeline) = compute_pipelines.get(&pipeline.compute) else {
         return;  // Still loading
@@ -502,7 +502,7 @@ fn setup(mut commands: Commands, asset_server: ResMut<AssetServer>) {
 
 fn mandelbrot_rendering(
     mut swapchain_image: Query<&mut SwapchainImage, With<bevy::window::PrimaryWindow>>,
-    mut state: RenderState,
+    mut state: SubmissionState,
     pipeline: Res<MandelbrotPipeline>,
     compute_pipelines: Res<Assets<ComputePipeline>>,
     mut ring_buffer: ResMut<UniformRingBuffer>,
